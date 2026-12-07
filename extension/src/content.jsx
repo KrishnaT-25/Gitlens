@@ -83,10 +83,76 @@ button:focus-visible,textarea:focus-visible,select:focus-visible,.answer-content
 :host-context(html[data-color-mode="dark"]) .summary .uncertainty{border:1px solid #776649;background:#342f25;color:#eadbbf}:host-context(html[data-color-mode="dark"]) .foot button:disabled{background:#344c5b;color:#d2e4ee}:host-context(html[data-color-mode="dark"]) .overview-loading span{background:#344b5a}
 @media(prefers-color-scheme:dark){:host-context(html:not([data-color-mode="light"])){--surface:#17212b;--canvas:#1b2833;--ink:#e7eff4;--muted:#b6c6d0;--line:#3a4c59;--focus:#80c4ef}:host-context(html:not([data-color-mode="light"])) .panel{background:var(--surface);border-color:#415463;color:var(--ink)}:host-context(html:not([data-color-mode="light"])) .head{background:#102232;border-color:#415463}:host-context(html:not([data-color-mode="light"])) .body{background:var(--canvas)}:host-context(html:not([data-color-mode="light"])) .foot{background:var(--surface);border-color:var(--line)}:host-context(html:not([data-color-mode="light"])) .summary>p:first-of-type,:host-context(html:not([data-color-mode="light"])) .summary ul,:host-context(html:not([data-color-mode="light"])) .summary h3,:host-context(html:not([data-color-mode="light"])) .composer-label{color:#d1dfe8}:host-context(html:not([data-color-mode="light"])) .suggestion,:host-context(html:not([data-color-mode="light"])) .empty-state,:host-context(html:not([data-color-mode="light"])) .status-card,:host-context(html:not([data-color-mode="light"])) .message.assistant{background:#223442;border-color:#466175;color:#e7eff4}:host-context(html:not([data-color-mode="light"])) .message.user{background:#25445a;border-color:#49718a;color:#e7eff4}:host-context(html:not([data-color-mode="light"])) .message.user>strong,:host-context(html:not([data-color-mode="light"])) .message.assistant>strong,:host-context(html:not([data-color-mode="light"])) .ai-badge,:host-context(html:not([data-color-mode="light"])) .answer-content h1,:host-context(html:not([data-color-mode="light"])) .answer-content h2,:host-context(html:not([data-color-mode="light"])) .answer-content h3,:host-context(html:not([data-color-mode="light"])) .answer-content h4{color:#bfe2f7}:host-context(html:not([data-color-mode="light"])) .foot textarea,:host-context(html:not([data-color-mode="light"])) .answer-length select{background:#223442;border-color:#617a8c;color:#f0f5f8;box-shadow:none;color-scheme:dark}:host-context(html:not([data-color-mode="light"])) .foot textarea::placeholder{color:#b0c1cd}:host-context(html:not([data-color-mode="light"])) .answer-length{color:#c4d3dd}:host-context(html:not([data-color-mode="light"])) .answer-content a:not(.file-chip),:host-context(html:not([data-color-mode="light"])) .answer-sources summary{color:#9ed7fa}:host-context(html:not([data-color-mode="light"])) .file-chip,:host-context(html:not([data-color-mode="light"])) .answer-content code{background:#2d4555;border-color:#5a8197;color:#d0edff!important}:host-context(html:not([data-color-mode="light"])) .answer-code{background:#182630;border-color:#50697a}:host-context(html:not([data-color-mode="light"])) .answer-code pre{color:#e7eff4}:host-context(html:not([data-color-mode="light"])) .answer-table th{background:#2c4150;color:#d7eaf5}:host-context(html:not([data-color-mode="light"])) .feedback-label{color:#bed0da}}
 @media(prefers-color-scheme:dark){:host-context(html:not([data-color-mode="light"])) .summary .uncertainty{border:1px solid #776649;background:#342f25;color:#eadbbf}:host-context(html:not([data-color-mode="light"])) .foot button:disabled{background:#344c5b;color:#d2e4ee}:host-context(html:not([data-color-mode="light"])) .overview-loading span{background:#344b5a}}
+
+:host, :host-context(html[data-color-mode="dark"]), :host-context(html[data-color-mode="light"]) {
+  --surface:#151b19; --canvas:#151b19; --raised:#202a25; --ink:#f1f5ef;
+  --muted:#b3c1b8; --line:#38463f; --focus:#b9f4ca; --accent:#b9f4ca;
+  --mono:ui-monospace,Consolas,monospace;
+}
+:host .launcher {
+  display:inline-flex; align-items:center; gap:9px; width:auto; height:auto; min-height:44px; padding:0 15px;
+  background:var(--surface); color:var(--ink); border:1px solid #53695b; border-radius:8px;
+  font-size:14px; font-weight:650; letter-spacing:normal; box-shadow:0 4px 16px #0005; transform:none;
+}
+:host .launcher span, :host .repo-mark { color:var(--accent); }
+:host .launcher:hover { background:var(--raised); }
+:host .panel {
+  width:min(470px,calc(100vw - 44px)); height:min(690px,calc(100dvh - 112px));
+  background:var(--surface); color:var(--ink); border:1px solid var(--line); border-radius:10px;
+  font:14px/1.6 "Segoe UI",system-ui,sans-serif; box-shadow:0 18px 48px #0007; animation:none;
+}
+:host .panel.expanded { width:min(680px,calc(100vw - 44px)); height:min(850px,calc(100dvh - 112px)); }
+:host .head, :host .foot, :host .body { color:var(--ink); background:var(--surface); border-color:var(--line); }
+:host .body { min-height:0; padding:20px; overscroll-behavior:contain; scrollbar-color:#62756a transparent; }
+:host .repo-name { font-size:17px; }
+:host .repo-sha, :host .summary h3, :host .composer-label, :host .answer-length, :host .muted { color:var(--muted); }
+:host .repo-sha { font-family:var(--mono); }
+:host .summary h3 { text-transform:none; letter-spacing:normal; font-size:14px; }
+:host .summary>p:first-of-type, :host .summary ul { color:var(--ink); }
+:host .summary .uncertainty, :host .status-card, :host .empty-state, :host .jump-latest {
+  background:var(--raised); color:var(--muted); border-color:var(--line); border-radius:6px; box-shadow:none;
+}
+:host .icon-button, :host .head button.signout { color:var(--ink); background:transparent; border-color:var(--line); border-radius:5px; }
+:host .icon-button:hover, :host .head button.signout:hover { background:var(--raised); color:var(--ink); }
+:host .suggestions { gap:0; }
+:host .suggestion {
+  background:transparent; color:var(--ink); border:0; border-bottom:1px solid var(--line);
+  border-radius:0; min-height:44px; padding:10px 0; transform:none;
+}
+:host .suggestion:hover:not(:disabled) { background:transparent; color:var(--accent); border-color:var(--line); transform:none; }
+:host .message { box-shadow:none; border-radius:6px; }
+:host .message.user { background:var(--raised); color:var(--ink); border-color:var(--line); }
+:host .message.assistant { background:transparent; color:var(--ink); border:0; padding-inline:0; }
+:host .ai-badge { background:transparent; border:0; border-radius:0; color:var(--accent); padding:0; }
+:host .ai-spark, :host .message.assistant>strong { color:var(--accent); }
+:host .message.user>strong, :host .feedback-label { color:var(--muted); }
+:host .answer-content { font-size:14px; line-height:1.65; }
+:host .answer-content :is(h1,h2,h3,h4) { color:var(--ink); }
+:host .answer-content a:not(.file-chip), :host .answer-sources summary { color:var(--accent); }
+:host .answer-content code, :host .file-chip { color:var(--accent)!important; background:var(--raised); border-color:var(--line); }
+:host .answer-code, :host .answer-table, :host .answer-table td, :host .answer-table th,
+:host .answer-sources, :host .answer-actions { border-color:var(--line); }
+:host .answer-code, :host .answer-table th { background:var(--raised); color:var(--ink); }
+:host .answer-code pre { color:var(--ink); }
+:host .copy-button, :host .feedback-button { background:var(--raised); border-color:var(--line); color:var(--ink); }
+:host .foot textarea, :host .answer-length select {
+  background:var(--raised); border-color:var(--line); border-radius:5px; color:var(--ink); box-shadow:none; color-scheme:dark;
+}
+:host .foot textarea::placeholder { color:var(--muted); }
+:host .foot button, :host .primary { background:var(--accent); color:#14251a; border-radius:5px; box-shadow:none; }
+:host .foot button:disabled, :host .primary.secondary { background:var(--raised); border-color:var(--line); color:var(--muted); }
+:host :is(button,textarea,select,summary,a):focus-visible { outline:2px solid var(--focus); outline-offset:3px; }
+:host .error { color:#ffc1b8; background:#33231f; border-color:#724c43; }
+:host .typing { color:var(--muted)!important; }
+:host .typing-dots i { background:var(--accent); }
+@media(max-width:520px) {
+  :host .panel, :host .panel.expanded { width:calc(100vw - 20px); height:min(690px,calc(100dvh - 96px)); }
+  :host .body { padding:14px; }
+}
 `;
 
 function Widget({ repo }) {
-  const [answerLength, setAnswerLength] = useState('default');
+  const [answerLength, setAnswerLength] = useState('detailed');
   const [failedChat, setFailedChat] = useState(null);
   const [open, setOpen] = useState(false), [expanded, setExpanded] = useState(false), [signedIn, setSignedIn] = useState(null), [storedSnapshot, setSnapshot] = useState(null);
   const [resolvedUrl, setResolvedUrl] = useState(null);
@@ -114,7 +180,7 @@ function Widget({ repo }) {
     setSummary(undefined);
     setMessages([]);
     setQuestion('');
-    setAnswerLength('default');
+    setAnswerLength('detailed');
     setFailedChat(null);
     setError('');
     setBusy(false);
@@ -261,7 +327,7 @@ function Widget({ repo }) {
     }
   }
   return <>
-    <button className="launcher" ref={launcherRef} aria-label={open ? 'Close GitLens' : 'Open GitLens'} aria-expanded={open} onClick={() => open ? closePanel() : setOpen(true)}><span aria-hidden="true">GL</span></button>
+    <button className="launcher" ref={launcherRef} aria-label={open ? 'Close GitLens' : 'Open GitLens'} aria-expanded={open} onClick={() => open ? closePanel() : setOpen(true)}><span aria-hidden="true">&#8984;</span>{open ? "Close" : "GitLens"}</button>
     {open && <section className={`panel${expanded ? ' expanded' : ''}`} role="dialog" aria-label="GitLens repository assistant" onKeyDown={e => { if (e.key === 'Escape') closePanel(); }}>
       <header className="head"><div className="repo-title"><span className="repo-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="6" cy="5" r="2"/><circle cx="18" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M6 7v10a2 2 0 0 0 2 2h8M8 5h8"/></svg></span><div><div className="repo-name" title={`${repo.owner}/${repo.name}`}>{repo.owner}/{repo.name}</div><div className="repo-sha" title={snapshot?.sha ? `${snapshot.ref || "Commit"} · ${snapshot.sha}` : undefined}>{snapshot?.sha ? `${snapshot.ref && snapshot.ref !== snapshot.sha ? snapshot.ref + " · " : "Commit · "}${snapshot.sha.slice(0, 12)}` : 'Repository assistant'}</div></div></div><div className="actions">{signedIn && <button className="signout" disabled={busy} onClick={signOut}>Sign out</button>}<button className="icon-button" aria-label={expanded ? 'Restore panel size' : 'Expand panel'} title={expanded ? 'Restore panel size' : 'Expand panel'} onClick={() => setExpanded(!expanded)}>{expanded ? '↙' : '↗'}</button><button className="icon-button" ref={closeRef} aria-label="Close panel" title="Close panel" onClick={closePanel}>×</button></div></header>
       <div className="body" ref={bodyRef} onScroll={onBodyScroll}>

@@ -89,19 +89,19 @@ test('shows the resolved ref and full SHA through polling and blocks PR submissi
   host.shadowRoot.querySelectorAll('.suggestion')[0].click();
   await vi.waitFor(() => expect(host.shadowRoot.querySelector('.message.assistant .answer-content')).not.toBeNull(), { timeout: 3500 });
   expect(api).toHaveBeenCalledWith('POST', '/api/snapshots/snapshot/chat', {
-    requestId: expect.any(String), question: 'How does it work?', history: [], answerLength: 'default',
+    requestId: expect.any(String), question: 'How does it work?', history: [], answerLength: 'detailed',
   }, expect.any(Number));
   const initialRequests = api.mock.calls.filter(([, path]) => path.endsWith('/chat'));
   expect(initialRequests).toHaveLength(2);
   expect(initialRequests[0][2]).toEqual(initialRequests[1][2]);
   const answerLength = host.shadowRoot.querySelector('.answer-length select');
-  answerLength.value = 'detailed';
+  answerLength.value = 'short';
   answerLength.dispatchEvent(new Event('change', { bubbles: true }));
   await tick();
   host.shadowRoot.querySelectorAll('.suggestion')[1].click();
   const followUp = {
     question: 'explain me here',
-    answerLength: 'detailed',
+    answerLength: 'short',
     history: [{ role: 'user', content: 'How does it work?' }, { role: 'assistant', content: longAnswer }],
   };
   await vi.waitFor(() => expect(host.shadowRoot.querySelector('.chat-error button')).not.toBeNull());
@@ -122,7 +122,7 @@ test('shows the resolved ref and full SHA through polling and blocks PR submissi
   }));
   await vi.waitFor(() => expect(host.shadowRoot.querySelectorAll('.message.user')).toHaveLength(2));
   expect(document.querySelector('#gitlens-root')).toBe(host);
-  expect(host.shadowRoot.querySelector('select').value).toBe('detailed');
+  expect(host.shadowRoot.querySelector('select').value).toBe('short');
 
   history.pushState({}, '', '/owner/repo/pull/11');
   dispatchEvent(new Event('turbo:load'));
@@ -141,7 +141,7 @@ test('shows the resolved ref and full SHA through polling and blocks PR submissi
   await tick();
   expect(host.shadowRoot.querySelector('.conversation').textContent).not.toContain('Answer from previous snapshot');
   expect(host.shadowRoot.querySelectorAll('.message.user')).toHaveLength(0);
-  expect(host.shadowRoot.querySelector('select').value).toBe('default');
+  expect(host.shadowRoot.querySelector('select').value).toBe('detailed');
 
   history.pushState({}, '', '/owner/another');
   dispatchEvent(new Event('turbo:load'));
