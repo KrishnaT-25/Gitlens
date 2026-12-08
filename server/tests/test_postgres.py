@@ -67,6 +67,20 @@ def test_github_oauth_identity_session_and_repeat_login(monkeypatch):
     with SessionLocal() as db:
         assert db.scalar(select(func.count()).select_from(User)) == 1
 
+def test_submission_reuses_repository_across_casing_changes(monkeypatch):
+    names = iter([("Square", "Moshi"), ("square", "moshi")])
+    def resolve(_):
+        owner, name = next(names)
+        return ResolvedRepository(owner, name, "main", "a" * 40, "refs/heads/main")
+    monkeypatch.setattr(snapshots, "resolve_repo", resolve)
+    with SessionLocal() as db:
+        first = snapshots.submit(db, "https://github.com/Square/Moshi", "user1").snapshot.id
+        second = snapshots.submit(db, "https://github.com/square/moshi", "user1").snapshot.id
+        assert first == second
+        assert db.scalar(select(func.count()).select_from(Repository)) == 1
+        assert db.scalar(select(func.count()).select_from(Job)) == 1
+
+
 def test_simultaneous_submission_creates_one_snapshot_and_job(monkeypatch):
     monkeypatch.setattr(snapshots, "resolve_repo", lambda _repo: ResolvedRepository("owner", "repo", "main", "a" * 40, "refs/heads/main"))
     def submit_once(_):

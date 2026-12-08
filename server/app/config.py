@@ -54,7 +54,7 @@ class Settings(BaseSettings):
     max_files: int = 2_000
     max_file_bytes: int = 256_000
     max_text_bytes: int = 20_000_000
-    max_chunks_per_snapshot: int = 5_000
+    max_chunks_per_snapshot: int = 7_000
     max_symbol_references: int = 200_000
     max_chunks: int = 8
     max_context_chunks: int = 16

@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from sqlalchemy import select
+from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 from app.config import settings
@@ -51,9 +51,20 @@ def submit(db: Session, url: str, user_id: str) -> Submission:
     repo_url = parse_repo_url(url)
     resolved = resolve_repo(repo_url)
     owner, name, branch, sha = resolved.owner, resolved.name, resolved.default_branch, resolved.sha
-    repo_stmt = insert(Repository).values(owner=owner, name=name, canonical_url=f"https://github.com/{owner}/{name}", default_branch=branch)
-    repo_stmt = repo_stmt.on_conflict_do_update(index_elements=[Repository.owner, Repository.name], set_={"default_branch": branch}).returning(Repository.id)
-    repo_id = db.execute(repo_stmt).scalar_one()
+    # Serialize submissions of the same GitHub identity, including casing variants.
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:identity, 0))"),
+               {"identity": f"{owner}/{name}".lower()})
+    repository = db.scalar(select(Repository).where(
+        func.lower(Repository.owner) == owner.lower(),
+        func.lower(Repository.name) == name.lower()).order_by(Repository.id).limit(1))
+    if repository is None:
+        repository = Repository(owner=owner, name=name,
+                                canonical_url=f"https://github.com/{owner}/{name}", default_branch=branch)
+        db.add(repository)
+        db.flush()
+    else:
+        repository.default_branch = branch
+    repo_id = repository.id
     snapshot_id = db.execute(insert(Snapshot).values(repository_id=repo_id, sha=sha, status="queued").on_conflict_do_nothing(index_elements=[Snapshot.repository_id, Snapshot.sha]).returning(Snapshot.id)).scalar_one_or_none()
     if snapshot_id:
         consume(db, f"user:{user_id}", "snapshots", settings.daily_user_snapshots)
