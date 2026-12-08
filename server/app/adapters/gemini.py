@@ -4,6 +4,7 @@ import logging
 import math
 import random
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 
@@ -69,8 +70,35 @@ def _read(response: httpx.Response, limit: int, deadline: float, *, truncate: bo
     return bytes(payload)
 
 
+@contextmanager
+def _generation_stream(client, url, body, timeout_seconds, deadline):
+    """Retry connection setup once before a response is received."""
+    for attempt in range(2):
+        check_deadline()
+        remaining = bounded_seconds(deadline - time.monotonic())
+        if remaining <= 0:
+            raise AppError("gemini_timeout", "AI service timed out. Try again.", 503)
+        operation_timeout = min(timeout_seconds, remaining)
+        stream = client.stream(
+            "POST", url, headers={"x-goog-api-key": settings.gemini_api_key, "Accept-Encoding": "identity"},
+            json=body, timeout=httpx.Timeout(operation_timeout, connect=min(10, operation_timeout)))
+        try:
+            response = stream.__enter__()
+        except (httpx.ConnectTimeout, httpx.ConnectError) as exc:
+            if attempt or deadline - time.monotonic() <= 0.25 + MIN_RETRY_ATTEMPT_SECONDS:
+                raise
+            logger.warning("Retrying Gemini connection after %s", type(exc).__name__)
+            budgeted_sleep(0.25)
+            continue
+        try:
+            yield response
+        finally:
+            stream.__exit__(None, None, None)
+        return
+
+
 def _generate_content(body: dict, response_limit: int, timeout_seconds: float, total_seconds: float) -> dict:
-    """Retry only 429/503, sharing the original operation and parent chat deadlines."""
+    """Recover connection setup and 429/503 failures within the original deadlines."""
     if not settings.gemini_api_key:
         raise AppError("gemini_unconfigured", "Repository analysis is not configured.", 503)
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{settings.gemini_model}:generateContent"
@@ -82,10 +110,7 @@ def _generate_content(body: dict, response_limit: int, timeout_seconds: float, t
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise AppError("gemini_timeout", "AI service timed out. Try again.", 503)
-                operation_timeout = min(timeout_seconds, bounded_seconds(remaining))
-                with client.stream("POST", url, headers={"x-goog-api-key": settings.gemini_api_key,
-                                   "Accept-Encoding": "identity"}, json=body,
-                                   timeout=httpx.Timeout(operation_timeout, connect=min(5, operation_timeout))) as response:
+                with _generation_stream(client, url, body, timeout_seconds, deadline) as response:
                     status = response.status_code
                     if status in {429, 503}:
                         error_payload = _read(response, ERROR_RESPONSE_BYTES, deadline, truncate=True)
