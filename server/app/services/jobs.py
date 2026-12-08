@@ -230,12 +230,12 @@ def process(job_id: str, lease_token: str):
     except LeaseLost:
         return
     except AppError as exc:
-        _fail(job_id, lease_token, exc.code, exc.code in PERMANENT)
+        _fail(job_id, lease_token, exc.code, exc.code in PERMANENT, retry_after=exc.retry_after)
     except Exception:
         logger.exception("Unexpected ingestion failure for job %s", job_id)
         _fail(job_id, lease_token, "processing_failed", False)
 
-def _fail(job_id: str, lease_token: str, code: str, permanent: bool):
+def _fail(job_id: str, lease_token: str, code: str, permanent: bool, *, retry_after: int | None = None):
     with SessionLocal() as db:
         try:
             job = _lock_lease(db, job_id, lease_token)
@@ -261,7 +261,7 @@ def _fail(job_id: str, lease_token: str, code: str, permanent: bool):
                 snapshot.status = "failed"
         else:
             job.status = "queued"
-            job.next_attempt_at = now() + timedelta(seconds=2 ** job.attempts * 10)
+            job.next_attempt_at = now() + timedelta(seconds=max(2 ** job.attempts * 10, retry_after or 0))
             if not has_usable_index and snapshot.status != "summarizing":
                 snapshot.status = "queued"
         db.commit()

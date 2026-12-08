@@ -13,6 +13,19 @@ SHA = "a" * 40
 OTHER_SHA = "b" * 40
 
 
+@pytest.mark.parametrize("status,headers,code,delay", [
+    (403, {"x-ratelimit-remaining": "34"}, "github_forbidden", None),
+    (403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1100"}, "github_rate_limit", 101),
+    (403, {"retry-after": "90"}, "github_rate_limit", 90),
+    (429, {}, "github_rate_limit", 60),
+])
+def test_github_distinguishes_forbidden_and_rate_limits(monkeypatch, status, headers, code, delay):
+    monkeypatch.setattr(github.time, "time", lambda: 1000)
+    with pytest.raises(AppError) as error:
+        github._check(httpx.Response(status, headers=headers))
+    assert (error.value.code, error.value.retry_after) == (code, delay)
+
+
 def mock_github(monkeypatch, refs=None, *, commit_status=200):
     """Serve metadata, matching refs, and peeled commits through the real adapter."""
     seen = []

@@ -73,6 +73,8 @@ def download_archive(owner: str, name: str, sha: str) -> bytes:
                         parsed = urlsplit(target)
                         if parsed.scheme != "https" or parsed.hostname not in {"codeload.github.com", "api.github.com"} or parsed.port or parsed.username or parsed.password:
                             raise AppError("unsafe_archive_url", "GitHub archive redirect was rejected.", 502)
+                        if parsed.hostname == "codeload.github.com":
+                            client.headers.pop("Authorization", None)
                         url = target
                         continue
                     _check(stream)
