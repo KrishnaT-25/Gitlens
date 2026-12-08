@@ -6,7 +6,7 @@ from typing import Literal
 from urllib.parse import quote
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, model_validator
 from app.config import settings
 from app.errors import AppError
 from app.deadlines import chat_deadline, check_deadline
@@ -30,12 +30,14 @@ LENGTH_GUIDANCE = {
     ),
     "detailed": (
         "The user selected Detailed. Treat even a narrowly phrased lookup about code behavior as a walkthrough. "
-        "Start with the direct answer, then explain when each relevant function runs, how control or data moves "
-        "between functions, and what state changes or results follow. Walk through the main path in order and "
-        "explain materially different branches, lifecycle events, and failure handling when present. "
+        "Put the direct answer in answer as a short overview. Put the walkthrough in sections. Use separate "
+        "sections for independent parts of the question and numbered steps within a section for a workflow. "
+        "Explain when each relevant function runs, how control or data moves, and what state changes or results "
+        "follow. Include materially different branches, lifecycle events, and failure handling when present. "
         "For substantial behavior with enough evidence, aim for roughly 350–550 words across a few labeled sections. "
         "Inspect related definitions and callers to fill gaps. Use a concrete example if supported, explain unfamiliar "
-        "terms in context, and omit padding. Cite each major stage or branch using the chunks that actually cover it."
+        "terms in context, and omit padding. Cite each major stage or branch using the chunks that actually cover it. "
+        "For a single fact where no useful walkthrough is supported, return an empty sections array."
     ),
 }
 FOLLOW_UP = re.compile(
@@ -73,7 +75,32 @@ ANSWER_GUIDANCE = {
 }
 
 SUMMARY_SCHEMA = {"type": "OBJECT", "properties": {"purpose": {"type": "STRING"}, "components": {"type": "ARRAY", "items": {"type": "STRING"}}, "entrypoints": {"type": "ARRAY", "items": {"type": "STRING"}}, "technologies": {"type": "ARRAY", "items": {"type": "STRING"}}, "uncertainty": {"type": "STRING"}, "suggestedQuestions": {"type": "ARRAY", "items": {"type": "STRING"}}}, "required": ["purpose", "components", "entrypoints", "technologies", "uncertainty", "suggestedQuestions"]}
-CHAT_SCHEMA = {"type": "OBJECT", "properties": {"answer": {"type": "STRING"}, "citedChunkIds": {"type": "ARRAY", "items": {"type": "STRING"}}, "insufficientEvidence": {"type": "BOOLEAN"}}, "required": ["answer", "citedChunkIds", "insufficientEvidence"]}
+DETAILED_FINAL_ANSWER = {
+    "name": "final_answer",
+    "description": "Finish with a direct overview, grounded explanation sections, and verified evidence IDs.",
+    "parameters": {
+        "type": "OBJECT",
+        "properties": {
+            "answer": {"type": "STRING", "description": "A short direct overview."},
+            "sections": {
+                "type": "ARRAY",
+                "description": "Up to four explanation sections. Use an empty list for a single fact or absent evidence.",
+                "items": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "heading": {"type": "STRING", "description": "A plain-text section title."},
+                        "body": {"type": "STRING", "description": "A grounded explanation in Markdown."},
+                    },
+                    "required": ["heading", "body"],
+                },
+            },
+            "citedChunkIds": {"type": "ARRAY", "items": {"type": "STRING"}},
+            "insufficientEvidence": {"type": "BOOLEAN"},
+        },
+        "required": ["answer", "sections", "citedChunkIds", "insufficientEvidence"],
+    },
+}
+DETAILED_TOOLS = [DETAILED_FINAL_ANSWER if tool["name"] == "final_answer" else tool for tool in TOOL_DECLARATIONS]
 
 class SummaryData(BaseModel):
     purpose: str = Field(max_length=3000)
@@ -83,10 +110,31 @@ class SummaryData(BaseModel):
     uncertainty: str = Field(max_length=2000)
     suggestedQuestions: list[str] = Field(max_length=5)
 
+class AnswerSection(BaseModel):
+    heading: str = Field(min_length=1, max_length=120)
+    body: str = Field(min_length=1, max_length=2400)
+
+
 class ChatData(BaseModel):
     answer: str = Field(max_length=MAX_ANSWER_CHARS)
+    sections: list[AnswerSection] = Field(default_factory=list, max_length=4)
     citedChunkIds: list[str] = Field(max_length=8)
     insufficientEvidence: bool
+
+    def rendered_answer(self) -> str:
+        parts = [self.answer.strip()]
+        for section in self.sections:
+            heading = " ".join(section.heading.split())
+            body = section.body.strip()
+            if heading and body:
+                parts.append(f"## {heading}\n\n{body}")
+        return "\n\n".join(part for part in parts if part)
+
+    @model_validator(mode="after")
+    def validate_answer_length(self):
+        if self.sections and len(self.rendered_answer()) > MAX_ANSWER_CHARS:
+            raise ValueError(f"Combined answer and sections cannot exceed {MAX_ANSWER_CHARS} characters")
+        return self
 
 def make_summary(db: Session, snapshot_id: str, index_version: int | None = None) -> dict:
     snapshot = db.get(Snapshot, snapshot_id)
@@ -189,6 +237,7 @@ def _answer(db: Session, snapshot: Snapshot, question: str, history: list[dict],
         "Match the user's language and tolerate typos. " + ANSWER_GUIDANCE[style])
     if length_guidance := LENGTH_GUIDANCE[answer_length]:
         instruction += " " + length_guidance
+    tools = DETAILED_TOOLS if answer_length == "detailed" else TOOL_DECLARATIONS
     calls_used = 0
     tool_output_chars = 0
     final_data = None
@@ -199,7 +248,7 @@ def _answer(db: Session, snapshot: Snapshot, question: str, history: list[dict],
         # Tool reads from the previous turn are complete before model I/O begins.
         db.commit()
         force_final = repair_final or budget_exhausted or turn == settings.max_agent_turns - 1 or calls_used >= settings.max_agent_tool_calls - 1
-        result = generate_tool_turn(instruction, contents, TOOL_DECLARATIONS,
+        result = generate_tool_turn(instruction, contents, tools,
                                     force_final=force_final,
                                     require_tool=turn == 0 and not force_final and not direct_allowed,
                                     thinking_level=thinking)
@@ -234,7 +283,8 @@ def _answer(db: Session, snapshot: Snapshot, question: str, history: list[dict],
                     repair_final = True
                     contents.append({"role": "user", "parts": [{"functionResponse": {
                         "name": "final_answer", "response": {"error": "invalid_answer",
-                            "instruction": "Return answer (at most 6000 characters), citedChunkIds (at most 8 IDs), and insufficientEvidence (boolean)."},
+                            "instruction": f"Return answer, citedChunkIds (at most 8 IDs), and insufficientEvidence (boolean). "
+                                f"Include sections when declared, and keep the complete formatted answer within {MAX_ANSWER_CHARS} characters."},
                     }}]})
                 break
             remaining_output = settings.max_tool_output_chars - tool_output_chars
@@ -288,7 +338,7 @@ def _answer(db: Session, snapshot: Snapshot, question: str, history: list[dict],
             return match[0]
         return "[" + ", ".join(remaining) + "]" if remaining else ""
 
-    answer_text = re.sub(r"\[([^\[\]\n]+)\](?!\()", clean_inline_citation, final_data.answer)
+    answer_text = re.sub(r"\[([^\[\]\n]+)\](?!\()", clean_inline_citation, final_data.rendered_answer())
     answer_text = GITHUB_SOURCE_LINK.sub("unverified source link", answer_text)
     answer_text = GITHUB_SOURCE_URL.sub("unverified source link", answer_text)
 

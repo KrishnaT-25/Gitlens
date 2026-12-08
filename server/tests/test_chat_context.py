@@ -131,15 +131,26 @@ def test_detailed_lookup_requests_source_inspection(monkeypatch):
     db, snapshot = setup_agent(monkeypatch, [chunk("known", 1, 1)])
     calls = []
 
-    def model(instruction, _contents, _tools, **kwargs):
+    def model(instruction, _contents, tools, **kwargs):
         calls.append((instruction, kwargs))
-        return final("known")
+        finish = next(tool for tool in tools if tool["name"] == "final_answer")
+        assert "sections" in finish["parameters"]["required"]
+        result = final("known")
+        result["calls"][0]["args"]["sections"] = [
+            {"heading": "Connection setup", "body": "The entry point opens the connection. src/app.py:L1"},
+            {"heading": "What the caller receives", "body": "The function returns the connection. src/app.py:L99"},
+        ]
+        return result
 
     monkeypatch.setattr(rag, "generate_tool_turn", model)
     result = rag.answer(db, snapshot, "Which function creates the connection?", [], answer_length="detailed")
     assert calls[0][1]["require_tool"] is True
     assert calls[0][1]["thinking_level"] == "medium"
     assert "350–550 words" in calls[0][0]
+    assert "\n\n## Connection setup\n\n" in result["answer"]
+    assert "\n\n## What the caller receives\n\n" in result["answer"]
+    assert "src/app.py:L1" in result["answer"]
+    assert "src/app.py:L99" not in result["answer"]
     assert result["citations"]
 
 
