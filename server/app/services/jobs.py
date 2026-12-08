@@ -11,6 +11,7 @@ from app.adapters.github import RepoURL
 from app.adapters.workflow import dispatch_ingestion
 from app.config import settings
 from app.services.ingest import download_archive, parse_repository
+from app.services.snapshots import has_index_content
 from app.services.rag import make_summary, structural_summary, summarize_repository_nodes
 from app.adapters.embeddings import embed_texts, embedding_profile, validate_vectors
 
@@ -64,11 +65,16 @@ def _queue_embedding_rebuild(db: Session, snapshot_id: str) -> None:
     """
     snapshot = db.get(Snapshot, snapshot_id)
     profile = embedding_profile()
-    if not snapshot or snapshot.status != "ready" or (snapshot.index_report or {}).get("embedding") == profile:
+    report = snapshot.index_report or {} if snapshot else {}
+    key_enabled_repair = bool(settings.gemini_api_key) and report.get("semanticErrorCode") == "embedding_unconfigured"
+    needs_repair = report.get("embedding") != profile or key_enabled_repair
+    # A key enabled after keyword-only indexing needs one distinct attempt even
+    # though the document/query embedding profile itself has not changed.
+    attempt_marker = profile["fingerprint"] + (":key-enabled" if key_enabled_repair else "")
+    if not snapshot or snapshot.status != "ready" or not needs_repair:
         db.commit()
         return
-    report = snapshot.index_report or {}
-    if report.get("embeddingRepairAttempt") == profile["fingerprint"]:
+    if report.get("embeddingRepairAttempt") == attempt_marker:
         db.commit()
         return
     db.execute(insert(Job).values(snapshot_id=snapshot_id, status="queued")
@@ -78,13 +84,16 @@ def _queue_embedding_rebuild(db: Session, snapshot_id: str) -> None:
                      .execution_options(populate_existing=True)).scalar_one()
     db.refresh(snapshot)
     report = snapshot.index_report or {}
-    if report.get("embeddingRepairAttempt") == profile["fingerprint"]:
+    key_enabled_repair = bool(settings.gemini_api_key) and report.get("semanticErrorCode") == "embedding_unconfigured"
+    needs_repair = report.get("embedding") != profile or key_enabled_repair
+    attempt_marker = profile["fingerprint"] + (":key-enabled" if key_enabled_repair else "")
+    if snapshot.status != "ready" or not needs_repair or report.get("embeddingRepairAttempt") == attempt_marker:
         db.commit()
         return
     if job.status in {"done", "failed"}:
         job.status, job.attempts, job.next_attempt_at = "queued", 0, now()
         job.error_code = job.lease_until = job.lease_token = job.dispatched_at = None
-    snapshot.index_report = {**report, "embeddingRepairAttempt": profile["fingerprint"]}
+    snapshot.index_report = {**report, "embeddingRepairAttempt": attempt_marker}
     db.commit()
 
 
@@ -99,7 +108,7 @@ def claim(db: Session) -> tuple[str, str] | None:
         exhausted.lease_until = None
         exhausted.lease_token = None
         exhausted_snapshot = db.get(Snapshot, exhausted.snapshot_id, populate_existing=True)
-        if exhausted_snapshot.summary is None:
+        if exhausted_snapshot.summary is None or not has_index_content(db, exhausted_snapshot.id, exhausted_snapshot.index_version):
             exhausted_snapshot.status = "failed"
             exhausted_snapshot.error_code = exhausted.error_code
         else:
@@ -118,7 +127,7 @@ def claim(db: Session) -> tuple[str, str] | None:
     job.lease_until = now() + LEASE_DURATION
     job.lease_token = str(uuid.uuid4())
     snapshot = db.get(Snapshot, job.snapshot_id, populate_existing=True)
-    if snapshot.summary is not None:
+    if snapshot.summary is not None and has_index_content(db, snapshot.id, snapshot.index_version):
         snapshot.status = "ready"
         snapshot.error_code = None
     elif snapshot.status != "summarizing":
@@ -133,12 +142,16 @@ def process(job_id: str, lease_token: str):
             snapshot = db.get(Snapshot, job.snapshot_id)
             repository = db.get(Repository, snapshot.repository_id)
             target_version = settings.index_schema_version
-            published_version = snapshot.index_version if snapshot.summary is not None else None
-            if published_version is not None and target_version < published_version:
+            if snapshot.summary is not None and target_version < snapshot.index_version:
                 raise AppError("index_schema_downgrade", "The worker cannot replace a newer published index.", 409)
+            published_version = None
+            if snapshot.summary is not None and has_index_content(db, snapshot.id, snapshot.index_version):
+                published_version = snapshot.index_version
             vector_repair = published_version == target_version
             stage_version = -target_version if vector_repair else target_version
-            staged = db.scalar(select(Chunk.id).where(Chunk.snapshot_id == snapshot.id, Chunk.index_version == stage_version).limit(1))
+            staged = (db.scalar(select(Chunk.id).where(Chunk.snapshot_id == snapshot.id,
+                                                       Chunk.index_version == stage_version).limit(1))
+                      if vector_repair else has_index_content(db, snapshot.id, target_version))
             if vector_repair and not staged:
                 _stage_repair_chunks(db, snapshot.id, target_version, stage_version)
             db.commit()
@@ -193,6 +206,8 @@ def process(job_id: str, lease_token: str):
                     summary_mode = "structural"
             job = _lock_lease(db, job_id, lease_token)
             db.refresh(snapshot)
+            if not has_index_content(db, snapshot.id, target_version):
+                raise AppError("index_incomplete", "The index is missing files, chunks, or its repository map.", 503)
             if vector_repair:
                 staged_report = snapshot.index_report or {}
                 _publish_repair_vectors(db, snapshot.id, target_version, stage_version)
@@ -230,7 +245,7 @@ def _fail(job_id: str, lease_token: str, code: str, permanent: bool):
         job.error_code = code
         job.lease_until = None
         job.lease_token = None
-        has_usable_index = snapshot.summary is not None
+        has_usable_index = snapshot.summary is not None and has_index_content(db, snapshot.id, snapshot.index_version)
         if has_usable_index:
             snapshot.status = "ready"
             snapshot.error_code = None

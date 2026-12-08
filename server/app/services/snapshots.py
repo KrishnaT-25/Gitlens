@@ -4,7 +4,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 from app.config import settings
 from app.errors import AppError
-from app.models import Repository, Snapshot, Job, now
+from app.models import Chunk, Job, Repository, Snapshot, SnapshotFile, SnapshotNode, now
 from app.quotas import consume
 from app.adapters.github import parse_repo_url, resolve_repo
 
@@ -12,6 +12,39 @@ from app.adapters.github import parse_repo_url, resolve_repo
 class Submission:
     snapshot: Snapshot
     ref: str
+
+
+def has_index_content(db: Session, snapshot_id: str, version: int) -> bool:
+    files = select(SnapshotFile.id).where(SnapshotFile.snapshot_id == snapshot_id,
+                                         SnapshotFile.index_version == version).exists()
+    chunks = select(Chunk.id).where(Chunk.snapshot_id == snapshot_id, Chunk.index_version == version).exists()
+    root = select(SnapshotNode.id).where(SnapshotNode.snapshot_id == snapshot_id,
+                                        SnapshotNode.index_version == version,
+                                        SnapshotNode.path == "", SnapshotNode.node_type == "directory").exists()
+    return bool(db.scalar(select(files & chunks & root)))
+
+
+def _queue_incomplete_index(db: Session, snapshot: Snapshot) -> None:
+    if snapshot.status != "ready" or has_index_content(db, snapshot.id, snapshot.index_version):
+        return
+    db.execute(insert(Job).values(snapshot_id=snapshot.id, status="queued")
+               .on_conflict_do_nothing(index_elements=[Job.snapshot_id]))
+    # The worker acquires the job lock before the snapshot lock.
+    job = db.scalar(select(Job).where(Job.snapshot_id == snapshot.id)
+                    .with_for_update().execution_options(populate_existing=True))
+    db.refresh(snapshot, with_for_update=True)
+    if snapshot.status != "ready" or has_index_content(db, snapshot.id, snapshot.index_version):
+        return
+    if snapshot.index_version > settings.index_schema_version:
+        raise AppError("index_schema_downgrade", "This worker cannot rebuild a newer index.", 409)
+    snapshot.status = "queued"
+    snapshot.summary = snapshot.index_report = None
+    snapshot.error_code = None
+    if job.status in {"done", "failed"}:
+        job.status = "queued"
+        job.attempts = 0
+        job.next_attempt_at = now()
+        job.error_code = job.lease_until = job.lease_token = job.dispatched_at = None
 
 
 def submit(db: Session, url: str, user_id: str) -> Submission:
@@ -28,6 +61,7 @@ def submit(db: Session, url: str, user_id: str) -> Submission:
         db.execute(insert(Job).values(snapshot_id=snapshot_id, status="queued").on_conflict_do_nothing(index_elements=[Job.snapshot_id]))
     else:
         snapshot_id = db.execute(select(Snapshot.id).where(Snapshot.repository_id == repo_id, Snapshot.sha == sha)).scalar_one()
+        _queue_incomplete_index(db, db.get(Snapshot, snapshot_id))
     db.commit()
     return Submission(db.get(Snapshot, snapshot_id), resolved.ref)
 

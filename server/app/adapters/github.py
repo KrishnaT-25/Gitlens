@@ -1,4 +1,5 @@
 import json
+import logging
 import re
 import time
 from dataclasses import dataclass
@@ -6,6 +7,8 @@ from urllib.parse import quote, unquote, urlsplit
 import httpx
 from app.config import settings
 from app.errors import AppError
+
+logger = logging.getLogger(__name__)
 
 OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
@@ -138,6 +141,15 @@ def _resolve_ref(client: httpx.Client, base: str, repo: RepoURL, default_branch:
 
 
 def _get_json(client: httpx.Client, url: str, *, expect_list: bool = False) -> dict | list:
+    try:
+        return _read_json(client, url, expect_list=expect_list)
+    except (httpx.ConnectTimeout, httpx.ConnectError) as exc:
+        logger.info("Retrying GitHub API GET after %s", type(exc).__name__)
+        time.sleep(0.25)
+        return _read_json(client, url, expect_list=expect_list)
+
+
+def _read_json(client: httpx.Client, url: str, *, expect_list: bool) -> dict | list:
     deadline = time.monotonic() + 15
     with client.stream("GET", url) as response:
         _check(response)

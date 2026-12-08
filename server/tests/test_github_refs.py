@@ -83,10 +83,40 @@ def test_longest_ref_prefix_wins_over_shorter_ref(monkeypatch):
 
 
 def test_missing_commit_returns_ref_error(monkeypatch):
-    mock_github(monkeypatch, commit_status=404)
+    seen = mock_github(monkeypatch, commit_status=404)
     with pytest.raises(AppError) as error:
         github.resolve_repo(github.parse_repo_url("https://github.com/owner/repo/commit/" + OTHER_SHA))
     assert (error.value.code, error.value.status) == ("ref_not_found", 422)
+    assert sum("/commits/" in str(request.url) for request in seen) == 1
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+def test_repository_metadata_connect_timeout_is_retried_once(monkeypatch, recovers):
+    client_type = httpx.Client
+    seen = []
+
+    def handle(request):
+        seen.append(str(request.url))
+        if str(request.url) == BASE:
+            if len(seen) == 1 or not recovers:
+                raise httpx.ConnectTimeout("TLS handshake timed out", request=request)
+            return httpx.Response(200, json={"private": False, "default_branch": "main",
+                                             "owner": {"login": "owner"}, "name": "repo"})
+        return httpx.Response(200, json={"sha": SHA})
+
+    monkeypatch.setattr(github.time, "sleep", lambda _: None)
+    monkeypatch.setattr(github.httpx, "Client",
+                        lambda **kwargs: client_type(transport=httpx.MockTransport(handle), **kwargs))
+    repo = github.parse_repo_url("https://github.com/owner/repo")
+    if recovers:
+        assert github.resolve_repo(repo).sha == SHA
+        assert len(seen) == 3
+    else:
+        with pytest.raises(AppError) as error:
+            github.resolve_repo(repo)
+        assert (error.value.code, error.value.status) == ("github_timeout", 503)
+        assert len(seen) == 2
+    assert seen[:2] == [BASE, BASE]
 
 
 @pytest.mark.parametrize("url", [

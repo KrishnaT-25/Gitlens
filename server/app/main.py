@@ -170,7 +170,8 @@ def repositories(body: RepoRequest, user: User = Depends(current_user), db: Sess
     submitted = submit(db, body.url, user.id)
     snapshot = submitted.snapshot
     kick(db, snapshot.id)
-    return {"snapshotId": snapshot.id, "sha": snapshot.sha, "status": snapshot.status, "ref": submitted.ref}
+    return {"snapshotId": snapshot.id, "sha": snapshot.sha, "status": snapshot.status, "ref": submitted.ref,
+            "search": semantic_status(snapshot.index_report)}
 
 @app.get("/api/snapshots/{snapshot_id}/status")
 def snapshot_status(snapshot_id: str, _user: User = Depends(current_user), db: Session = Depends(get_db)):
