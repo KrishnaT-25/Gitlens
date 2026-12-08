@@ -49,6 +49,25 @@ def call(mode):
 
 
 @pytest.mark.parametrize("mode", ["json", "agent"])
+@pytest.mark.parametrize("recovers", [True, False])
+def test_connection_setup_retry(monkeypatch, clock, mode, recovers):
+    calls = []
+    def handle(request):
+        calls.append(request)
+        if len(calls) == 1 or not recovers:
+            raise httpx.ConnectTimeout("Connection setup timed out", request=request)
+        return httpx.Response(200, json=success())
+    provider(monkeypatch, handle)
+    if recovers:
+        assert call(mode)
+    else:
+        with pytest.raises(AppError) as error:
+            call(mode)
+        assert error.value.code == "gemini_timeout"
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("mode", ["json", "agent"])
 @pytest.mark.parametrize("status", [429, 503])
 def test_transient_failure_retries_after_closing_response(monkeypatch, clock, mode, status):
     _now, sleeps = clock
