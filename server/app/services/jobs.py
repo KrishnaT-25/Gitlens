@@ -277,7 +277,10 @@ def _fail(job_id: str, lease_token: str, code: str, permanent: bool, *, retry_af
                 snapshot.status = "failed"
         else:
             job.status = "queued"
-            job.next_attempt_at = now() + timedelta(seconds=max(2 ** job.attempts * 10, retry_after or 0))
+            # Embedding quota windows do not recover on the ordinary 20/40s
+            # ingestion backoff. Keep durable batch progress and let quota cool.
+            quota_cooldown = 900 if code == "embedding_rate_limit" else 0
+            job.next_attempt_at = now() + timedelta(seconds=max(2 ** job.attempts * 10, retry_after or 0, quota_cooldown))
             if not has_usable_index and snapshot.status != "summarizing":
                 snapshot.status = "queued"
         db.commit()
