@@ -710,6 +710,7 @@ def test_embedding_repair_failure_keeps_published_vectors(monkeypatch):
     with SessionLocal() as db:
         assert db.get(Job, jid).status == "queued"
         assert db.get(Job, jid).error_code == "embedding_rate_limit"
+        assert 895 <= (db.get(Job, jid).next_attempt_at - now()).total_seconds() <= 900
         snapshot = db.get(Snapshot, sid)
         assert (snapshot.status, snapshot.index_report) == ("ready", original_report)
         assert db.get(ChunkEmbedding, eid).chunk_id == cid
