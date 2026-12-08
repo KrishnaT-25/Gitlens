@@ -7,6 +7,16 @@ from app.services.retrieval import _terms
 from app.services.retrieval import FILE_REFERENCE
 
 
+def test_model_list_newlines_preserve_code_literals():
+    body = r'1. Install dependencies.\n2. Run migrations. Example: `"a\n2. b"`'
+    rendered = rag.ChatData(answer="Overview", sections=[{"heading": "Setup", "body": body}],
+                            citedChunkIds=[], insufficientEvidence=False).rendered_answer()
+    assert "dependencies.\n2. Run" in rendered
+    assert r'`"a\n2. b"`' in rendered
+    fenced = '```python\n' + r'x = "a\n2. b"' + '\n```'
+    assert rag._repair_list_newlines(fenced) == fenced
+
+
 def test_comparison_filenames_include_sentence_final_path():
     assert FILE_REFERENCE.findall("Compare src/meetingSocket.js and src/meetingWebRTC.js.") == [
         "src/meetingSocket.js", "src/meetingWebRTC.js",

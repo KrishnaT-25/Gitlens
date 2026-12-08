@@ -149,6 +149,42 @@ def test_rate_limit_retries_are_bounded(monkeypatch):
     assert len(calls) == 3 and sleeps == [1, 2]
 
 
+def test_rate_limit_honors_provider_delay(monkeypatch):
+    sleeps, calls = [], []
+    monkeypatch.setattr(embeddings.time, "sleep", sleeps.append)
+    def handle(request):
+        calls.append(request)
+        if len(calls) == 1:
+            return httpx.Response(429, headers={"retry-after": "5"}, json={"error": {"details": [
+                {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "12s"}]}})
+        return httpx.Response(200, json=response(1))
+    mock_provider(monkeypatch, handle)
+    assert len(embeddings.embed_texts(["source"], "RETRIEVAL_DOCUMENT")) == 1
+    assert sleeps == [12] and len(calls) == 2
+
+
+def test_rate_limit_does_not_sleep_beyond_deadline(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(embeddings.time, "sleep", sleeps.append)
+    mock_provider(monkeypatch, lambda request: httpx.Response(429, headers={"retry-after": "3600"}))
+    with pytest.raises(AppError) as error:
+        embeddings.embed_texts(["source"], "RETRIEVAL_DOCUMENT")
+    assert error.value.code == "embedding_rate_limit" and sleeps == []
+
+
+def test_quota_repair_cooldown_and_budget(monkeypatch):
+    from app.services import jobs
+    monkeypatch.setattr(jobs.settings, "gemini_api_key", "mock-only-key")
+    report = {"semanticErrorCode": "embedding_rate_limit"}
+    assert jobs._quota_repair_marker(report, "space") == "space:quota:1"
+    report.update(embeddingQuotaRepairs=1, embeddingQuotaRepairAt=jobs.now().timestamp())
+    assert jobs._quota_repair_marker(report, "space") is None
+    report["embeddingQuotaRepairAt"] -= 901
+    assert jobs._quota_repair_marker(report, "space") == "space:quota:2"
+    report["embeddingQuotaRepairs"] = 3
+    assert jobs._quota_repair_marker(report, "space") is None
+
+
 def test_timeout_has_safe_error(monkeypatch):
     def handle(request): raise httpx.ReadTimeout("sensitive provider details", request=request)
     mock_provider(monkeypatch, handle)

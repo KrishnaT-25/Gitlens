@@ -115,6 +115,15 @@ class AnswerSection(BaseModel):
     body: str = Field(min_length=1, max_length=2400)
 
 
+def _repair_list_newlines(text: str) -> str:
+    # Repair double-escaped list separators from model prose, preserving fenced
+    # and inline code, where literal backslashes may be intentional.
+    parts = re.split(r"(```[\s\S]*?```|`[^`\n]*`)", text)
+    for index in range(0, len(parts), 2):
+        parts[index] = re.sub(r"\\n(?=\s*\d+[.)] )", "\n", parts[index])
+    return "".join(parts)
+
+
 class ChatData(BaseModel):
     answer: str = Field(max_length=MAX_ANSWER_CHARS)
     sections: list[AnswerSection] = Field(default_factory=list, max_length=4)
@@ -122,10 +131,10 @@ class ChatData(BaseModel):
     insufficientEvidence: bool
 
     def rendered_answer(self) -> str:
-        parts = [self.answer.strip()]
+        parts = [_repair_list_newlines(self.answer.strip())]
         for section in self.sections:
             heading = " ".join(section.heading.split())
-            body = section.body.strip()
+            body = _repair_list_newlines(section.body.strip())
             if heading and body:
                 parts.append(f"## {heading}\n\n{body}")
         return "\n\n".join(part for part in parts if part)
