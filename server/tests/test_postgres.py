@@ -67,6 +67,20 @@ def test_github_oauth_identity_session_and_repeat_login(monkeypatch):
     with SessionLocal() as db:
         assert db.scalar(select(func.count()).select_from(User)) == 1
 
+def test_submission_reuses_repository_across_casing_changes(monkeypatch):
+    names = iter([("Square", "Moshi"), ("square", "moshi")])
+    def resolve(_):
+        owner, name = next(names)
+        return ResolvedRepository(owner, name, "main", "a" * 40, "refs/heads/main")
+    monkeypatch.setattr(snapshots, "resolve_repo", resolve)
+    with SessionLocal() as db:
+        first = snapshots.submit(db, "https://github.com/Square/Moshi", "user1").snapshot.id
+        second = snapshots.submit(db, "https://github.com/square/moshi", "user1").snapshot.id
+        assert first == second
+        assert db.scalar(select(func.count()).select_from(Repository)) == 1
+        assert db.scalar(select(func.count()).select_from(Job)) == 1
+
+
 def test_simultaneous_submission_creates_one_snapshot_and_job(monkeypatch):
     monkeypatch.setattr(snapshots, "resolve_repo", lambda _repo: ResolvedRepository("owner", "repo", "main", "a" * 40, "refs/heads/main"))
     def submit_once(_):
@@ -300,7 +314,7 @@ def test_chat_deadline_covers_authentication_and_closes_its_own_session(monkeypa
 
 def embedding_fixture(db, count=5, *, published=True):
     """Build a ready text index whose vectors can be repaired without reingestion."""
-    from app.models import SnapshotNode
+    from app.models import SnapshotFile, SnapshotNode
     repo = Repository(owner="embedding", name="fixture", canonical_url="https://github.com/embedding/fixture", default_branch="main")
     db.add(repo); db.flush()
     snapshot = Snapshot(repository_id=repo.id, sha="a" * 40, status="ready" if published else "indexing", index_version=2,
@@ -310,11 +324,70 @@ def embedding_fixture(db, count=5, *, published=True):
     chunks = [Chunk(snapshot_id=snapshot.id, index_version=2, path=f"file{i}.py",
                     line_start=1, line_end=1, text=f"source {i}") for i in range(count)]
     db.add_all(chunks)
+    db.add_all(SnapshotFile(snapshot_id=snapshot.id, index_version=2, path=chunk.path, content=chunk.text,
+                           line_count=1, byte_size=len(chunk.text)) for chunk in chunks)
     db.add(SnapshotNode(snapshot_id=snapshot.id, index_version=2, path="", parent_path="",
                         node_type="directory", summary="fixture", metadata_json={}))
     job = Job(snapshot_id=snapshot.id, status="running", attempts=1, lease_token="owner", lease_until=now() + timedelta(minutes=15))
     db.add(job); db.commit()
     return snapshot, chunks, job
+
+
+def test_resubmitting_incomplete_index_queues_one_full_rebuild(monkeypatch):
+    from app.models import SnapshotFile
+    from sqlalchemy import delete
+
+    downloads = []
+
+    def download(*args):
+        downloads.append(args)
+        return make_zip("root/rebuilt.py", "rebuilt_value = 42")
+
+    monkeypatch.setattr(snapshots, "resolve_repo", lambda _: ResolvedRepository(
+        "embedding", "fixture", "main", "a" * 40, "refs/heads/main"))
+    monkeypatch.setattr(jobs, "download_archive", download)
+    monkeypatch.setattr(jobs.settings, "gemini_api_key", "")
+    url = "https://github.com/embedding/fixture"
+    with SessionLocal() as db:
+        snapshot, _, job = embedding_fixture(db, 1)
+        sid, jid = snapshot.id, job.id
+        job.status = "done"
+        db.execute(delete(SnapshotFile).where(SnapshotFile.snapshot_id == sid))
+        db.commit()
+        for _ in range(2):
+            result = snapshots.submit(db, url, "user1").snapshot
+            assert (result.id, result.status, result.summary) == (sid, "queued", None)
+        assert db.scalar(select(func.count()).select_from(Job)) == 1
+        assert db.get(Job, jid).attempts == 0
+        claimed = jobs.claim(db)
+    jobs.process(*claimed)
+    with SessionLocal() as db:
+        result = snapshots.submit(db, url, "user1").snapshot
+        assert (result.id, result.status, db.get(Job, jid).status) == (sid, "ready", "done")
+        assert snapshots.has_index_content(db, sid, result.index_version)
+        assert db.scalar(select(SnapshotFile.path).where(SnapshotFile.snapshot_id == sid)) == "rebuilt.py"
+    assert len(downloads) == 1
+
+
+def test_worker_does_not_publish_incomplete_index(monkeypatch):
+    from app.models import SnapshotFile
+    from sqlalchemy import delete
+
+    monkeypatch.setattr(jobs.settings, "gemini_api_key", "")
+    monkeypatch.setattr(jobs, "download_archive", lambda *_: make_zip("root/app.py", "value = 42"))
+
+    def remove_staged_files(db, snapshot_id, version):
+        db.execute(delete(SnapshotFile).where(SnapshotFile.snapshot_id == snapshot_id))
+        return {"purpose": "Incomplete"}
+
+    monkeypatch.setattr(jobs, "make_summary", remove_staged_files)
+    with SessionLocal() as db:
+        snapshot, _, job = embedding_fixture(db, 1, published=False)
+        sid, jid = snapshot.id, job.id
+    jobs.process(jid, "owner")
+    with SessionLocal() as db:
+        assert db.get(Snapshot, sid).status != "ready"
+        assert db.get(Job, jid).error_code == "index_incomplete"
 
 
 def test_compact_repository_map_prioritizes_evidence_paths_and_exact_snapshot():
@@ -489,7 +562,6 @@ def test_missing_embedding_key_exposes_keyword_fallback(monkeypatch):
 
 def test_chat_uses_published_index_during_schema_rebuild(monkeypatch):
     from app.main import ChatRequest, _chat_work
-    from app.models import SnapshotFile
     from app.services.repo_tools import execute_tool
 
     monkeypatch.setattr(jobs.settings, "index_schema_version", 3)
@@ -503,8 +575,6 @@ def test_chat_uses_published_index_during_schema_rebuild(monkeypatch):
         token, _ = auth.issue_session(db, user.id)
         sid, cid, jid = snapshot.id, chunks[0].id, job.id
         original_report = dict(snapshot.index_report)
-        db.add(SnapshotFile(snapshot_id=sid, index_version=2, path="file0.py", content="source 0",
-                            line_count=1, byte_size=8))
         db.commit()
 
     monkeypatch.setattr(rag, "generate_tool_turn", lambda *_, **__: {

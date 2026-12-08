@@ -62,7 +62,7 @@ test('shows the resolved ref and full SHA through polling and blocks PR submissi
       if (request.url.endsWith('/another')) return { snapshotId: 'other-repository', sha, status: 'ready' };
       return { snapshotId: 'snapshot', sha, status: 'queued', ref: 'refs/heads/feature/search' };
     }
-    if (path.endsWith('/status')) return { snapshotId: 'snapshot', sha, status: 'ready' };
+    if (path.endsWith('/status')) return { snapshotId: 'snapshot', sha, status: 'ready', search: { mode: 'keyword' } };
     if (path.endsWith('/summary')) return { summary: { purpose: path.includes('new-snapshot') ? 'New commit' : 'Selected branch',
       suggestedQuestions: ['How does it work?', 'explain me here', 'Slow question'] } };
     if (path.endsWith('/chat')) {
@@ -82,6 +82,7 @@ test('shows the resolved ref and full SHA through polling and blocks PR submissi
   let host = document.querySelector('#gitlens-root');
   host.shadowRoot.querySelector('.launcher').click();
   await vi.waitFor(() => expect(host.shadowRoot.querySelector('.summary')).not.toBeNull());
+  expect(host.shadowRoot.querySelector('[role="status"]').textContent).toContain('Using keyword search');
   expect(host.shadowRoot.querySelector('.repo-sha').textContent).toContain('refs/heads/feature/search');
   expect(host.shadowRoot.querySelector('.repo-sha').title).toContain(sha);
   expect(api).toHaveBeenCalledWith('POST', '/api/repositories', { url: 'https://github.com/owner/repo/tree/feature/search' });

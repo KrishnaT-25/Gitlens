@@ -1,4 +1,5 @@
 import json
+import logging
 import re
 import time
 from dataclasses import dataclass
@@ -6,6 +7,8 @@ from urllib.parse import quote, unquote, urlsplit
 import httpx
 from app.config import settings
 from app.errors import AppError
+
+logger = logging.getLogger(__name__)
 
 OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
@@ -138,6 +141,15 @@ def _resolve_ref(client: httpx.Client, base: str, repo: RepoURL, default_branch:
 
 
 def _get_json(client: httpx.Client, url: str, *, expect_list: bool = False) -> dict | list:
+    try:
+        return _read_json(client, url, expect_list=expect_list)
+    except (httpx.ConnectTimeout, httpx.ConnectError) as exc:
+        logger.info("Retrying GitHub API GET after %s", type(exc).__name__)
+        time.sleep(0.25)
+        return _read_json(client, url, expect_list=expect_list)
+
+
+def _read_json(client: httpx.Client, url: str, *, expect_list: bool) -> dict | list:
     deadline = time.monotonic() + 15
     with client.stream("GET", url) as response:
         _check(response)
@@ -153,10 +165,24 @@ def _get_json(client: httpx.Client, url: str, *, expect_list: bool = False) -> d
         raise ValueError("Unexpected GitHub JSON shape")
     return parsed
 
+def _rate_header(response: httpx.Response, name: str) -> int | None:
+    value = response.headers.get(name, "").strip()
+    return int(value) if re.fullmatch(r"[0-9]{1,10}", value) else None
+
+
 def _check(response: httpx.Response):
     if response.status_code == 404:
         raise AppError("repository_not_found", "Public repository not found.", 404)
     if response.status_code in (403, 429):
-        raise AppError("github_rate_limit", "GitHub request limit reached. Try later.", 503)
+        remaining = _rate_header(response, "x-ratelimit-remaining")
+        reset = _rate_header(response, "x-ratelimit-reset")
+        retry = _rate_header(response, "retry-after")
+        logger.warning("GitHub HTTP %s (rate limit remaining=%s, reset=%s, retry-after=%s)",
+                       response.status_code, remaining, reset, retry)
+        if response.status_code == 429 or remaining == 0 or retry is not None:
+            reset_wait = max(0, reset - int(time.time()) + 1) if remaining == 0 and reset is not None else 0
+            delay = max(retry or 0, reset_wait) or 60
+            raise AppError("github_rate_limit", "GitHub request limit reached. Try later.", 503, retry_after=delay)
+        raise AppError("github_forbidden", "GitHub refused repository access without a rate-limit retry hint.", 503)
     if response.status_code >= 400:
         raise AppError("github_unavailable", "GitHub is unavailable. Try again.", 503)

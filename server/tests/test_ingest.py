@@ -2,10 +2,28 @@ import io
 import ast
 import sys
 import zipfile
+import httpx
 import pytest
 from app.errors import AppError
 from app.services import ingest
 from app.services.ingest import parse_archive, parse_repository
+
+
+def test_authenticated_archive_redirect_omits_token_on_codeload(monkeypatch):
+    original_client = httpx.Client
+    monkeypatch.setattr(ingest.settings, "github_token", "test-token")
+
+    def handle(request):
+        if request.url.host == "api.github.com":
+            assert request.headers["Authorization"] == "Bearer test-token"
+            return httpx.Response(302, headers={"Location": "https://codeload.github.com/owner/repo/archive"})
+        assert request.url.host == "codeload.github.com"
+        assert "Authorization" not in request.headers
+        return httpx.Response(200, content=b"test archive")
+
+    monkeypatch.setattr(ingest.httpx, "Client",
+                        lambda **kwargs: original_client(transport=httpx.MockTransport(handle), **kwargs))
+    assert ingest.download_archive("owner", "repo", "a" * 40) == b"test archive"
 
 def archive(files):
     out = io.BytesIO()
