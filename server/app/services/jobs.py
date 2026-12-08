@@ -57,20 +57,31 @@ def kick(db: Session, snapshot_id: str) -> None:
         logger.warning("Worker dispatch failed for job %s: %s", job.id, exc.code)
 
 
+def _quota_repair_marker(report: dict, fingerprint: str) -> str | None:
+    """Allow at most three access-triggered quota repairs, fifteen minutes apart."""
+    count = report.get("embeddingQuotaRepairs", 0)
+    last = report.get("embeddingQuotaRepairAt", 0)
+    if (settings.gemini_api_key and report.get("semanticErrorCode") == "embedding_rate_limit"
+            and isinstance(count, int) and 0 <= count < 3
+            and isinstance(last, (int, float)) and now().timestamp() - last >= 900):
+        return f"{fingerprint}:quota:{count + 1}"
+    return None
+
+
 def _queue_embedding_rebuild(db: Session, snapshot_id: str) -> None:
     """Lazily schedule one repair per space on access after a configuration change.
 
-    Do not repeatedly spend quota on a failed provider. A changed fingerprint
-    permits a new repair; quota-only retries can be explicitly requeued.
+    Quota failures receive bounded, cooldown-controlled repairs on later access.
     """
     snapshot = db.get(Snapshot, snapshot_id)
     profile = embedding_profile()
     report = snapshot.index_report or {} if snapshot else {}
     key_enabled_repair = bool(settings.gemini_api_key) and report.get("semanticErrorCode") == "embedding_unconfigured"
-    needs_repair = report.get("embedding") != profile or key_enabled_repair
+    quota_marker = _quota_repair_marker(report, profile["fingerprint"])
+    needs_repair = report.get("embedding") != profile or key_enabled_repair or quota_marker
     # A key enabled after keyword-only indexing needs one distinct attempt even
     # though the document/query embedding profile itself has not changed.
-    attempt_marker = profile["fingerprint"] + (":key-enabled" if key_enabled_repair else "")
+    attempt_marker = quota_marker or profile["fingerprint"] + (":key-enabled" if key_enabled_repair else "")
     if not snapshot or snapshot.status != "ready" or not needs_repair:
         db.commit()
         return
@@ -85,8 +96,9 @@ def _queue_embedding_rebuild(db: Session, snapshot_id: str) -> None:
     db.refresh(snapshot)
     report = snapshot.index_report or {}
     key_enabled_repair = bool(settings.gemini_api_key) and report.get("semanticErrorCode") == "embedding_unconfigured"
-    needs_repair = report.get("embedding") != profile or key_enabled_repair
-    attempt_marker = profile["fingerprint"] + (":key-enabled" if key_enabled_repair else "")
+    quota_marker = _quota_repair_marker(report, profile["fingerprint"])
+    needs_repair = report.get("embedding") != profile or key_enabled_repair or quota_marker
+    attempt_marker = quota_marker or profile["fingerprint"] + (":key-enabled" if key_enabled_repair else "")
     if snapshot.status != "ready" or not needs_repair or report.get("embeddingRepairAttempt") == attempt_marker:
         db.commit()
         return
@@ -94,6 +106,10 @@ def _queue_embedding_rebuild(db: Session, snapshot_id: str) -> None:
         job.status, job.attempts, job.next_attempt_at = "queued", 0, now()
         job.error_code = job.lease_until = job.lease_token = job.dispatched_at = None
     snapshot.index_report = {**report, "embeddingRepairAttempt": attempt_marker}
+    if quota_marker:
+        snapshot.index_report = {**snapshot.index_report,
+                                "embeddingQuotaRepairs": report.get("embeddingQuotaRepairs", 0) + 1,
+                                "embeddingQuotaRepairAt": now().timestamp()}
     db.commit()
 
 

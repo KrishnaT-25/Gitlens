@@ -511,7 +511,8 @@ def test_embedding_worker_rejects_stolen_lease_and_invalid_vectors(monkeypatch):
         assert db.scalar(select(func.count()).select_from(ChunkEmbedding)) == 0
 
 
-def test_embedding_repair_preserves_ready_index_and_cached_summary(monkeypatch):
+@pytest.mark.parametrize("rate_limited", [False, True])
+def test_embedding_repair_preserves_ready_index_and_cached_summary(monkeypatch, rate_limited):
     from app.adapters.embeddings import embedding_profile
     from app.main import snapshot_status
     from app.models import ChunkEmbedding
@@ -524,11 +525,18 @@ def test_embedding_repair_preserves_ready_index_and_cached_summary(monkeypatch):
     monkeypatch.setattr(jobs, "embed_texts", lambda texts, *_args, **_kwargs: [[1.0] + [0.0] * 767 for _ in texts])
     with SessionLocal() as db:
         snapshot, chunks, job = embedding_fixture(db, 1)
+        if rate_limited:
+            snapshot.index_report = {**snapshot.index_report, "embedding": embedding_profile(),
+                                     "embeddingRepairAttempt": embedding_profile()["fingerprint"],
+                                     "semantic": "keyword_only", "semanticErrorCode": "embedding_rate_limit"}
         job.status = "done"; db.commit()
         sid, cid, jid = snapshot.id, chunks[0].id, job.id
         status = snapshot_status(sid, _user=None, db=db)
         assert status["status"] == "ready" and status["search"]["mode"] == "keyword"
-        assert status["search"]["reason"] == "embedding_incompatible"
+        assert status["search"]["reason"] == ("embedding_rate_limit" if rate_limited else "embedding_incompatible")
+        jobs.kick(db, sid)
+        if rate_limited:
+            assert db.get(Snapshot, sid).index_report["embeddingQuotaRepairs"] == 1
         claimed = jobs.claim(db)
         assert db.get(Snapshot, sid).status == "ready"
     jobs.process(*claimed)

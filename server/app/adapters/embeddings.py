@@ -8,6 +8,7 @@ import httpx
 
 from app.config import settings
 from app.errors import AppError
+from app.adapters.gemini import _retry_after, ERROR_RESPONSE_BYTES
 from app.deadlines import bounded_seconds, check_deadline, budgeted_sleep
 
 # Bump whenever document/query formatting, task instructions, or truncation changes.
@@ -84,6 +85,7 @@ class _SplitBatch(Exception):
 def _send(client: httpx.Client, body: dict, deadline: float) -> list:
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{settings.gemini_embedding_model}:batchEmbedContents"
     for attempt in range(3):
+        hint = None
         check_deadline()
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -93,6 +95,13 @@ def _send(client: httpx.Client, body: dict, deadline: float) -> list:
             if response.status_code == 413:
                 raise _SplitBatch()
             if response.status_code == 429:
+                payload = bytearray()
+                for piece in response.iter_bytes(chunk_size=8192):
+                    check_deadline()
+                    payload.extend(piece[:max(0, ERROR_RESPONSE_BYTES - len(payload))])
+                    if len(payload) >= ERROR_RESPONSE_BYTES:
+                        break
+                hint = _retry_after(response.headers, bytes(payload))
                 if attempt == 2:
                     raise AppError("embedding_rate_limit", "Embedding capacity is temporarily exhausted.", 503)
             elif response.status_code >= 400:
@@ -114,9 +123,9 @@ def _send(client: httpx.Client, body: dict, deadline: float) -> list:
                 if not isinstance(result, dict) or not isinstance(result.get("embeddings"), list):
                     raise ValueError("Invalid embedding envelope")
                 return [item["values"] for item in result["embeddings"]]
-        delay = 2 ** attempt
+        delay = max(2 ** attempt, hint or 0)
         if time.monotonic() + delay >= deadline:
-            raise AppError("embedding_timeout", "Embedding request timed out.", 503)
+            raise AppError("embedding_rate_limit", "Embedding capacity is temporarily exhausted.", 503)
         budgeted_sleep(delay)
     raise AssertionError("Unreachable retry state")
 
